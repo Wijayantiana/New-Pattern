@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pola seamless</title>
+<style>
+:root{--bg:#eef2e6;--ink:#23351f;--leaf:#2f5d22;--panel:#fff;color-scheme:light dark}
+@media (prefers-color-scheme:dark){:root{--bg:#172015;--ink:#e8efdf;--leaf:#4d8038;--panel:#222d1f}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,sans-serif;display:flex;flex-wrap:wrap;gap:20px;padding:16px}
+aside{flex:1 1 260px;max-width:360px}
+h1{margin:0 0 12px;font:700 1.6rem Georgia,serif}
+label{display:block;margin:10px 0}
+input[type=range],input[type=file]{width:100%;accent-color:var(--leaf)}
+button{background:var(--leaf);color:#fff;border:0;border-radius:6px;padding:10px 14px;margin:4px 4px 0 0;font:inherit;cursor:pointer}
+#view{flex:2 1 300px;aspect-ratio:1;max-width:90vh;background:var(--panel) repeat;background-size:50% 50%}
+</style>
+</head>
+<body>
+<aside>
+  <h1>Pola seamless</h1>
+  <label>Motif (boleh beberapa): SVG, atau PNG transparan<input id="files" type="file" accept=".svg,.png" multiple></label>
+  <label>Kepadatan<input id="n" type="range" min="2" max="8" step="2" value="4"></label>
+  <label>Ukuran motif<input id="size" type="range" min="50" max="130" value="90"></label>
+  <label>Variasi ukuran<input id="vary" type="range" min="0" max="40" value="15"></label>
+  <label>Putaran<input id="rot" type="range" min="0" max="180" value="35"></label>
+  <label>Acak posisi<input id="jit" type="range" min="0" max="30" value="8"></label>
+  <label>Warna latar <input id="color" type="color" value="#f6faeb"></label>
+  <button id="shuffle">Acak ulang</button>
+  <button id="svg">Unduh SVG</button>
+  <button id="png">Unduh PNG 4000 px</button>
+  <p id="msg">Pilih file satu motif, misalnya satu tomat tanpa latar.</p>
+</aside>
+<div id="view" role="img" aria-label="Pratinjau pola 2 × 2"></div>
+<script>
+const S=4000, NS='http://www.w3.org/2000/svg', $=id=>document.getElementById(id);
+let motifs=[], seed=7, out='', url='';
+
+function rng(a){return()=>{a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296}}
+
+async function loadPng(file){
+  const img=await createImageBitmap(file), c=document.createElement('canvas');
+  const k=Math.min(1,2000/Math.max(img.width,img.height));
+  c.width=img.width*k; c.height=img.height*k;
+  const x=c.getContext('2d'); x.drawImage(img,0,0,c.width,c.height);
+  const d=x.getImageData(0,0,c.width,c.height).data;
+  let l=c.width,t=c.height,r=0,b=0;
+  for(let j=0;j<c.height;j++)for(let i=0;i<c.width;i++)if(d[(j*c.width+i)*4+3]>10){l=Math.min(l,i);r=Math.max(r,i+1);t=Math.min(t,j);b=Math.max(b,j+1)}
+  if(r<=l)throw Error('gambar kosong');
+  const o=document.createElement('canvas'); o.width=r-l; o.height=b-t;
+  o.getContext('2d').drawImage(c,-l,-t);
+  const body=`<image width="${o.width}" height="${o.height}" href="${o.toDataURL()}"/>`;
+  return{first:body,rest:body,defs:'',x:0,y:0,w:o.width,h:o.height,raster:true};
+}
+
+async function loadSvg(file,k){
+  const doc=new DOMParser().parseFromString(await file.text(),'image/svg+xml');
+  const root=doc.documentElement;
+  if(root.nodeName!=='svg')throw Error('bukan SVG');
+  let text=new XMLSerializer().serializeToString(root);
+  // awalan unik agar id antar motif tidak bentrok
+  for(const el of root.querySelectorAll('[id]')){
+    const id=el.id.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
+    text=text.replace(new RegExp(`(id="|href="#|url\\((?:&quot;)?#)${id}(?=["&)])`,'g'),`$1m${k}-${el.id}`);
+  }
+  const s=new DOMParser().parseFromString(text,'image/svg+xml').documentElement;
+  s.querySelectorAll('metadata,script,title,desc').forEach(e=>e.remove());
+  [...s.getElementsByTagName('*')].filter(e=>e.localName==='namedview').forEach(e=>e.remove());
+  const ser=e=>new XMLSerializer().serializeToString(e);
+  let defs='';
+  s.querySelectorAll('style,linearGradient,radialGradient,pattern,clipPath,mask,filter,marker,symbol').forEach(e=>{
+    if(!s.contains(e))return; defs+=ser(e); e.remove();
+  });
+  s.querySelectorAll('defs').forEach(e=>{defs+=[...e.children].map(ser).join('');e.remove()});
+  const g=document.createElementNS(NS,'g');
+  for(const a of ['style','fill','stroke','stroke-width','class'])if(s.hasAttribute(a))g.setAttribute(a,s.getAttribute(a));
+  g.append(...[...s.childNodes].map(n=>document.importNode(n,true)));
+  const tmp=document.createElementNS(NS,'svg');
+  tmp.style.cssText='position:absolute;left:-9999px;width:10px;height:10px';
+  tmp.append(g); document.body.append(tmp);
+  const box=g.getBBox(), first=ser(g);
+  g.querySelectorAll('[id]').forEach(e=>e.removeAttribute('id'));
+  const rest=ser(g); tmp.remove();
+  if(!box.width||!box.height)throw Error('SVG kosong');
+  return{first,rest,defs,x:box.x,y:box.y,w:box.width,h:box.height,raster:!!s.querySelector('image')};
+}
+
+function draw(){
+  if(!motifs.length)return;
+  const R=rng(seed), n=+$('n').value, cell=S/n, used=new Set();
+  let art='';
+  for(let c=0;c<n;c++)for(let r=0;r<n;r++){
+    const mi=(r+c*2+(c>>1))%motifs.length, m=motifs[mi];
+    const jit=$('jit').value/100*cell;
+    const x=(c+.5)*cell+(R()-.5)*2*jit;
+    const y=((r+.25+(c%2)*.5)*cell)+(R()-.5)*2*jit;   // selang-seling (half drop)
+    const size=cell*$('size').value/100*(1+(R()-.5)*2*$('vary').value/100);
+    const s=size/Math.max(m.w,m.h), a=(R()-.5)*2*$('rot').value;
+    const rad=Math.hypot(m.w,m.h)*s/2;
+    // salin ke sisi seberang bila menyentuh tepi
+    for(const dx of[-S,0,S])for(const dy of[-S,0,S]){
+      const X=x+dx,Y=y+dy;
+      if(X+rad<0||X-rad>S||Y+rad<0||Y-rad>S)continue;
+      const body=used.has(mi)?m.rest:m.first; used.add(mi);
+      art+=`<g transform="translate(${X.toFixed(2)} ${Y.toFixed(2)}) rotate(${a.toFixed(2)}) scale(${s.toFixed(5)}) translate(${-(m.x+m.w/2)} ${-(m.y+m.h/2)})">${body}</g>`;
+    }
+  }
+  out=`<svg xmlns="${NS}" xmlns:xlink="http://www.w3.org/1999/xlink" width="${S}" height="${S}" viewBox="0 0 ${S} ${S}"><defs>${motifs.map(m=>m.defs).join('')}<clipPath id="tile"><rect width="${S}" height="${S}"/></clipPath></defs><rect width="${S}" height="${S}" fill="${$('color').value}"/><g clip-path="url(#tile)">${art}</g></svg>`;
+  URL.revokeObjectURL(url);
+  url=URL.createObjectURL(new Blob([out],{type:'image/svg+xml'}));
+  $('view').style.backgroundImage=`url(${url})`;
+}
+
+function save(blob,name){
+  const a=document.createElement('a');
+  a.href=URL.createObjectURL(blob); a.download=name; a.click();
+  setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+}
+
+$('files').onchange=async e=>{
+  try{
+    motifs=await Promise.all([...e.target.files].map((f,k)=>/svg/i.test(f.name.split('.').pop())?loadSvg(f,k):loadPng(f)));
+    $('msg').textContent=motifs.some(m=>m.raster)
+      ?'Ada gambar raster: hasil SVG-nya bukan vector. Unggah sebagai PNG atau JPEG.'
+      :'Motif vector termuat. Pratinjau menampilkan 2 × 2 ubin.';
+    draw();
+  }catch(err){$('msg').textContent='File tidak bisa dibaca: '+err.message}
+};
+['n','size','vary','rot','jit','color'].forEach(id=>$(id).oninput=draw);
+$('shuffle').onclick=()=>{seed++;draw()};
+$('svg').onclick=()=>out&&save(new Blob([out],{type:'image/svg+xml'}),'pola-seamless.svg');
+$('png').onclick=()=>{
+  if(!out)return;
+  const i=new Image();
+  i.onload=()=>{const c=document.createElement('canvas');c.width=c.height=S;c.getContext('2d').drawImage(i,0,0);c.toBlob(b=>save(b,'pola-seamless.png'))};
+  i.src=url;
+};
+</script>
+</body>
+</html>
